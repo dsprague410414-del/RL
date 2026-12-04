@@ -1,0 +1,233 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Cursed Run</title>
+<style>
+:root{--bg:#f2f0f7;--panel:#fff;--fg:#1a1530;--mut:#6a6488;--acc:#6d3df0;--line:#d8d3ea;--arena:#16122a;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#0c0a16;--panel:#181430;--fg:#ece8ff;--mut:#9a93c4;--acc:#9b7bff;--line:#2e2852;--arena:#0a0814}}
+html,body{margin:0;background:var(--bg);color:var(--fg);font-family:system-ui,-apple-system,"Segoe UI",sans-serif}
+body{display:flex;flex-direction:column;align-items:center;padding:12px}
+h1{margin:4px 0;font-size:20px;letter-spacing:.08em;text-transform:uppercase}
+#wrap{position:relative;width:100%;max-width:800px}
+canvas{width:100%;display:block;background:var(--arena);border:1px solid var(--line);border-radius:10px;touch-action:none;cursor:crosshair}
+#ov{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;background:rgba(10,8,20,.82);border-radius:10px;color:#ece8ff;text-align:center;padding:16px}
+#ov h2{margin:0;font-size:26px}#ov p{margin:0;max-width:520px;color:#bdb5ea;font-size:14px;line-height:1.45}
+.cards{display:flex;gap:10px;flex-wrap:wrap;justify-content:center}
+button{font:inherit;cursor:pointer;border:1px solid #6d3df0;background:#241c4a;color:#ece8ff;border-radius:10px;padding:10px 14px;max-width:210px}
+button:hover{background:#3a2c7a}button b{display:block;margin-bottom:4px}button small{color:#bdb5ea}
+button.vow{border-color:#e0556b}
+.help{color:var(--mut);font-size:13px;margin:8px 0;text-align:center;max-width:800px}
+</style></head><body>
+<h1>Cursed Run</h1>
+<div id="wrap"><canvas id="c" width="800" height="500"></canvas><div id="ov"></div></div>
+<div class="help">WASD / arrows move · mouse aims, hold click to fire cursed energy · Space dash · E burst (50 CE) · Q domain, if you find one (60 CE) · Black Flash crits refund CE</div>
+<script>
+const cv=document.getElementById("c"),ctx=cv.getContext("2d"),ov=document.getElementById("ov");
+const W=800,H=500;let raid=false,ROOMS=10,BOSS={3:"boss",6:"boss2",9:"boss3"},ext=false;
+let P,E=[],B=[],EB=[],FT=[],RINGS=[],room,state="menu",last=0,keys={},mouse={x:400,y:250,down:false},clear=0,vows=0,took=[];
+const UPS=[
+{n:"Sharpened Output",d:"+25% damage",f:p=>p.dmg*=1.25},
+{n:"Rapid Casting",d:"+25% fire rate",f:p=>p.rate*=1.25},
+{n:"Reinforced Body",d:"+30 max HP, heal 30",f:p=>{p.mhp+=30;p.hp=Math.min(p.mhp,p.hp+30)}},
+{n:"Deep Reserves",d:"+40 max CE, faster regen",f:p=>{p.mce+=40;p.regen+=6}},
+{n:"Black Flash Focus",d:"+10% Black Flash chance",f:p=>p.bf+=.1},
+{n:"Piercing Curse",d:"Shots pierce +1 enemy",f:p=>p.pierce++},
+{n:"Split Technique",d:"+1 projectile per shot",f:p=>p.shots++},
+{n:"Light Step",d:"+15% move speed, shorter dash cooldown",f:p=>{p.spd*=1.15;p.dcdMax*=.8}},
+{n:"Binding Vow: Overwork",d:"+60% damage, −30% max HP",vow:1,f:p=>{p.dmg*=1.6;p.mhp*=.7;p.hp=Math.min(p.hp,p.mhp)}},
+{n:"Binding Vow: Restraint",d:"+20% Black Flash, −25% move speed",vow:1,f:p=>{p.bf+=.2;p.spd*=.75}},
+{n:"Binding Vow: Reckless Pact",d:"+50% fire rate, take +30% damage",vow:1,f:p=>{p.rate*=1.5;p.taken*=1.3}},
+{n:"Binding Vow: Hollow Vessel",d:"+100% burst damage, no CE regen",vow:1,f:p=>{p.burst*=2;p.regen=0}},
+{n:"Vampiric Curse",d:"Heal 3 HP per kill",f:p=>p.ls+=3},
+{n:"Cursed Reflux",d:"Burst costs 15 less CE",f:p=>p.bcost=Math.max(10,p.bcost-15)},
+{n:"Black Flash Surge",d:"Black Flash hits much harder",f:p=>p.bfm+=.75},
+{n:"Wide Burst",d:"+40% burst range",f:p=>p.brad*=1.4},
+{n:"Domain Aura",d:"Enemies close to you take constant damage",f:p=>p.aura+=14},
+{n:"Overclocked Veins",d:"+20% damage and +20% fire rate",f:p=>{p.dmg*=1.2;p.rate*=1.2}},
+{n:"Binding Vow: Blood Price",d:"+80% damage, you slowly bleed (never fatal)",vow:1,f:p=>{p.dmg*=1.8;p.bleed+=1.2}},
+{n:"Binding Vow: Cursed Gamble",d:"Burst costs no CE, max CE halved",vow:1,f:p=>{p.bcost=0;p.mce*=.5}},
+{n:"Phantom Step",d:"Dash invulnerability lasts longer",f:p=>p.dinv+=.2},
+{n:"Soul Siphon",d:"Black Flash heals 4 HP",f:p=>p.bfheal+=4},
+{n:"Executioner",d:"Non-boss enemies under 20% HP die instantly",f:p=>p.exec=Math.max(p.exec,.2)},
+{n:"Cursed Overflow",d:"Double CE regeneration",f:p=>p.regen=p.regen*2+4},
+{n:"Hardened Skin",d:"Take 15% less damage",f:p=>p.taken*=.85},
+{n:"Heavy Hitter",d:"+40% damage, −15% fire rate",f:p=>{p.dmg*=1.4;p.rate*=.85}},
+{n:"Cleaving Burst",d:"+60% burst damage",f:p=>p.burst*=1.6},
+{n:"Binding Vow: Glass Cannon",d:"+120% damage, take 60% more damage",vow:1,f:p=>{p.dmg*=2.2;p.taken*=1.6}},
+{n:"Binding Vow: Sealed Burst",d:"+70% damage, burst is disabled",vow:1,f:p=>{p.dmg*=1.7;p.bcost=999}},
+{n:"Cursed Reservoir",d:"+60 max CE",f:p=>{p.mce+=60;p.ce+=60}},
+{n:"Quickened Technique",d:"+15% fire rate, +10% move speed",f:p=>{p.rate*=1.15;p.spd*=1.1}},
+{n:"Lucky Strike",d:"+8% Black Flash, burst costs 10 less CE",f:p=>{p.bf+=.08;p.bcost=Math.max(10,p.bcost-10)}},
+{n:"Fortify",d:"+50 max HP, heal 25",f:p=>{p.mhp+=50;p.hp=Math.min(p.mhp,p.hp+25)}},
+{n:"Overflow Kill",d:"Each kill restores 6 CE",f:p=>p.ceKill+=6},
+{n:"Piercing Barrage",d:"Shots pierce +2 enemies, −10% damage",f:p=>{p.pierce+=2;p.dmg*=.9}},
+{n:"Giant Slayer",d:"+35% damage against bosses",f:p=>p.bossMul*=1.35},
+{n:"Binding Vow: One Shot",d:"Fire rate halved, +160% damage",vow:1,f:p=>{p.rate*=.5;p.dmg*=2.6}},
+{n:"Binding Vow: Borrowed Time",d:"+40% damage and speed, −40% max HP",vow:1,f:p=>{p.dmg*=1.4;p.spd*=1.4;p.mhp*=.6;p.hp=Math.min(p.hp,p.mhp)}},
+{n:"Adrenaline",d:"+50% fire rate while under 40% HP",f:p=>p.adr=1},
+{n:"Static Field",d:"Stronger damage aura around you",f:p=>p.aura+=10},
+{n:"Tempo",d:"Dash cooldown −25%, +8% move speed",f:p=>{p.dcdMax*=.75;p.spd*=1.08}},
+{n:"Reaper's Toll",d:"Executioner threshold +10% (stacks)",f:p=>p.exec+=.1},
+{n:"Mirror Volley",d:"+1 projectile, −15% damage",f:p=>{p.shots++;p.dmg*=.85}},
+{n:"Binding Vow: Eternal Debt",d:"+100% damage, burst costs double CE",vow:1,f:p=>{p.dmg*=2;p.bcost*=2}},
+{n:"Binding Vow: Eye for an Eye",d:"+30% Black Flash, take 25% more damage",vow:1,f:p=>{p.bf+=.3;p.taken*=1.25}}
+];
+const RARE=[
+{n:"Domain: Hollow Expanse",d:"Press Q: freeze all enemies for 4s, take no damage, deal double damage",rare:1,f:p=>p.dom={n:"Hollow Expanse",type:"void",col:"#6d9bff",dur:4}},
+{n:"Domain: Thousand Cuts",d:"Press Q: 3s of nonstop slashes hit every enemy",rare:1,f:p=>p.dom={n:"Thousand Cuts",type:"cuts",col:"#ff4d6d",dur:3}},
+{n:"Domain: Crimson Garden",d:"Press Q: 4s of burning enemies, fast healing, enemy bullets vanish",rare:1,f:p=>p.dom={n:"Crimson Garden",type:"garden",col:"#c0398a",dur:4}},
+{n:"Domain: Black Sun",d:"Press Q: erase all minions instantly, bosses lose 35% HP",rare:1,f:p=>p.dom={n:"Black Sun",type:"sun",col:"#ffd23c",dur:1.2}},
+{n:"Awakened Technique",d:"+1 projectile, +30% damage, +10% Black Flash",rare:1,f:p=>{p.shots++;p.dmg*=1.3;p.bf+=.1}},
+{n:"Reversed Healing",d:"Regenerate 2 HP per second, +30 max HP",rare:1,f:p=>{p.regenHP+=2;p.mhp+=30}},
+{n:"Second Wind",d:"Once per run: when you would die, revive at half HP",rare:1,f:p=>p.rev++},
+{n:"Domain: Gravity Prison",d:"Press Q: drag every enemy toward you for 4s while crushing them",rare:1,f:p=>p.dom={n:"Gravity Prison",type:"pull",col:"#7a5cff",dur:4}},
+{n:"Cursed Ascension",d:"+1 projectile, +50% damage, +30% fire rate",rare:1,f:p=>{p.shots++;p.dmg*=1.5;p.rate*=1.3}},
+{n:"Inverted Spear",d:"Shots pierce +3 enemies, +40% damage",rare:1,f:p=>{p.pierce+=3;p.dmg*=1.4}}
+];
+function kind(){const t=Math.random(),r=room;if(r>0&&t>.9-r*.01)return"b";if(r>=2&&t>.78)return"w";if(r>=3&&t>.7)return"x";if(r>=4&&t>.62)return"m";if(r>=5&&t>.56)return"a";if(r>=6&&t>.5)return"k";if(r>=7&&t>.46)return"h";if(r>=8&&t>.42)return"j";if(r>=9&&t>.39)return"c";if(r>=10&&t>.36)return"y";if(r>=11&&t>.33)return"q";return r>0&&t>.35?"s":"g"}
+function domain(){if(!P.dom||P.dcdm>0||P.domT>0||P.ce<60)return;P.ce-=60;P.dcdm=25;P.domT=P.dom.dur;
+if(P.dom.type==="sun"){for(const e of E){if(e.k.startsWith("boss"))e.hp-=e.mhp*.35;else e.hp=0}EB.length=0}
+RINGS.push({x:P.x,y:P.y,r:10,t:.5})}
+function domTick(dt){P.domT-=dt;P.inv=Math.max(P.inv,.1);const t=P.dom.type;
+if(t==="void")EB.length=0;
+else if(t==="cuts"){for(const e of E)e.hp-=P.dmg*5*dt*(e.k.startsWith("boss")?.6:1);if(Math.random()<.5)FT.push({x:Math.random()*W,y:Math.random()*H,t:.4,s:"✕",c:true})}
+else if(t==="pull"){for(const e of E){const dx=P.x-e.x,dy=P.y-e.y,d=Math.hypot(dx,dy)||1;e.x+=dx/d*180*dt;e.y+=dy/d*180*dt;e.hp-=P.dmg*1.5*dt}}
+else if(t==="garden"){for(const e of E)e.hp-=P.dmg*2.5*dt;P.hp=Math.min(P.mhp,P.hp+8*dt);EB.length=0}}
+function menu(){state="menu";ov.style.display="flex";ov.innerHTML="<h2>Cursed Run</h2><p>Exorcise curses room by room, pick upgrades, and gamble on binding vows. Rare gold cards can offer a Domain: press Q to expand it.</p><div class='cards'><button id='n'><b>Standard run</b><small>20 rooms, a boss every few floors, a shop between floors</small></button><button id='x' class='vow'><b>Extreme mode</b><small>50 floors, a boss every 5th floor, danger keeps rising</small></button><button id='e' class='vow'><b>Endless mode</b><small>No end. Survive as many floors as you can</small></button><button id='r' style='border-color:#ffd23c'><b>★ Raids</b><small>Sukuna or Gojo: 4 rooms and a 3-phase boss fight</small></button></div>";
+document.getElementById("n").onclick=()=>reset(false);document.getElementById("x").onclick=()=>reset(true);document.getElementById("e").onclick=()=>reset("end");document.getElementById("r").onclick=()=>raidMenu()}
+const LOADS={a:p=>{p.dmg*=2;p.mhp=150;p.hp=150;p.shots=2;p.bf=.2},b:p=>{p.dmg*=3;p.spd*=1.3;p.bf=.15;p.taken*=1.3;p.dcdMax=.8},c:p=>{p.mhp=250;p.hp=250;p.regenHP=3;p.dmg*=1.6;p.aura=10;p.dom={n:"Hollow Expanse",type:"void",col:"#6d9bff",dur:4}}};
+function raidMenu(b){if(!b){ov.innerHTML="<h2>Raids</h2><p>Choose your target.</p><div class='cards'><button id='b4'><b>Sukuna</b><small>King of Curses. Slashes, rings, falling cuts, teleports</small></button><button id='b7'><b>Gojo</b><small>The strongest. Blinks, pulls you in, Infinity shield, giant blasts</small></button></div><button id='bk'>Back</button>";document.getElementById("b4").onclick=()=>raidMenu("boss4");document.getElementById("b7").onclick=()=>raidMenu("boss7");document.getElementById("bk").onclick=menu;return}rb=b;ov.innerHTML="<h2>Choose your loadout</h2><p>Three gauntlet rooms, then the boss, in three phases.</p><div class='cards'><button id='la'><b>Striker</b><small>Balanced: double damage, 2 shots, 150 HP</small></button><button id='lb'><b>Assassin</b><small>Triple damage, fast, fragile, short dash cooldown</small></button><button id='lc'><b>Guardian</b><small>250 HP, regen, damage aura, Hollow Expanse domain</small></button></div><button id='bk'>Back</button>";
+for(const k of ["a","b","c"])document.getElementById("l"+k).onclick=()=>reset("raid",k);document.getElementById("bk").onclick=menu}
+function suk(e,dt,dx,dy,d){e.u=(e.u||0)+dt;const ph=e.hp>e.mhp*.66?1:e.hp>e.mhp*.33?2:3;
+if(ph!==e.ph){e.ph=ph;if(ph>1){FT.push({x:e.x,y:e.y-50,t:1.5,s:ph===2?"MALEVOLENT SHRINE":"FINAL FORM",c:true});RINGS.push({x:e.x,y:e.y,r:10,t:.5})}}
+if(e.u<(ph===1?2.4:ph===2?1.8:1.3))return;e.u=0;
+const a=Math.atan2(dy,dx),r=Math.random();
+if(r<.4){const n=ph*2+3;for(let i=0;i<n;i++){const b=a+(i-(n-1)/2)*.14;EB.push({x:e.x,y:e.y,vx:Math.cos(b)*330,vy:Math.sin(b)*330,life:3,r:4,d:10})}}
+else if(r<.7){const n=12+ph*3,o=Math.random()*6;for(let i=0;i<n;i++){const b=o+i*6.283/n;EB.push({x:e.x,y:e.y,vx:Math.cos(b)*190,vy:Math.sin(b)*190,life:5,r:6,d:10})}}
+else if(ph>1){for(let i=0;i<10+ph*3;i++)EB.push({x:Math.random()*W,y:-10,vx:0,vy:200+Math.random()*80,life:4,r:5,d:9})}
+else{e.ch=.5;e.cx=dx/d*420;e.cy=dy/d*420}
+if(ph===3&&Math.random()<.5){e.x=Math.max(30,Math.min(W-30,P.x+(Math.random()<.5?-1:1)*160));e.y=Math.max(30,Math.min(H-30,P.y+(Math.random()<.5?-1:1)*120));RINGS.push({x:e.x,y:e.y,r:5,t:.4})}}
+function mother(e,dt,dx,dy,d){e.u=(e.u||0)+dt;const lo=e.hp<e.mhp/2;
+if(e.u>(lo?2:3)){e.u=0;if(E.length<14){E.push(mk("w",e.x-22,e.y),mk("w",e.x+22,e.y));if(lo)E.push(mk("x",e.x,e.y+25))}}
+if(e.t>3.5){e.t=0;const n=lo?14:10,o=Math.random()*6;for(let i=0;i<n;i++){const a=o+i*6.283/n;EB.push({x:e.x,y:e.y,vx:Math.cos(a)*150,vy:Math.sin(a)*150,life:6,r:6,d:10})}}}
+function duel(e,dt,dx,dy,d){e.u=(e.u||0)+dt;if(e.u<(e.hp<e.mhp/2?1.1:1.6))return;e.u=0;
+e.x=Math.max(40,Math.min(W-40,P.x+(Math.random()<.5?-1:1)*(120+Math.random()*60)));e.y=Math.max(40,Math.min(H-40,P.y+(Math.random()<.5?-1:1)*(100+Math.random()*60)));RINGS.push({x:e.x,y:e.y,r:5,t:.3});
+const a=Math.atan2(P.y-e.y,P.x-e.x);for(let i=-2;i<=2;i++){const b=a+i*.12;EB.push({x:e.x,y:e.y,vx:Math.cos(b)*340,vy:Math.sin(b)*340,life:3,r:4,d:11})}}
+function goj(e,dt,dx,dy,d){e.u=(e.u||0)+dt;e.sh=Math.max(0,(e.sh||0)-dt);e.iv=(e.iv||0)+dt;
+const ph=e.hp>e.mhp*.66?1:e.hp>e.mhp*.33?2:3;
+if(ph!==e.ph){e.ph=ph;if(ph>1){FT.push({x:e.x,y:e.y-50,t:1.5,s:ph===2?"HOLLOW PURPLE":"UNLIMITED VOID",c:true});RINGS.push({x:e.x,y:e.y,r:10,t:.5})}}
+if(e.iv>8&&e.sh<=0){e.iv=0;e.sh=2.5;FT.push({x:e.x,y:e.y-60,t:1.2,s:"INFINITY: land a Black Flash",c:true})}
+if(e.bl>0){e.bl-=dt;P.x-=dx/d*140*dt;P.y-=dy/d*140*dt}
+if(e.u<(ph===1?2.2:ph===2?1.7:1.2))return;e.u=0;
+const a=Math.atan2(dy,dx),r=Math.random();
+if(r<.22){e.x=Math.max(40,Math.min(W-40,P.x+(Math.random()<.5?-1:1)*(150+Math.random()*80)));e.y=Math.max(40,Math.min(H-40,P.y+(Math.random()<.5?-1:1)*(110+Math.random()*60)));RINGS.push({x:e.x,y:e.y,r:5,t:.3})}
+else if(r<.45){e.bl=1.3;FT.push({x:P.x,y:P.y-24,t:.8,s:"BLUE",c:false});RINGS.push({x:e.x,y:e.y,r:5,t:.4})}
+else if(r<.75){for(let i=ph>1?-1:0;i<=(ph>1?1:0);i++){const b=a+i*.35;EB.push({x:e.x,y:e.y,vx:Math.cos(b)*150,vy:Math.sin(b)*150,life:5,r:15,d:22})}}
+else if(ph>1){for(let i=-1;i<=1;i++){const b=a+i*.22;EB.push({x:e.x,y:e.y,vx:Math.cos(b)*210,vy:Math.sin(b)*210,life:4,r:13,d:26})}}
+else{const n=14,o=Math.random()*6;for(let i=0;i<n;i++){const b=o+i*6.283/n;EB.push({x:e.x,y:e.y,vx:Math.cos(b)*180,vy:Math.sin(b)*180,life:5,r:6,d:10})}}}
+const SHOP=[
+{n:"Whetstone",d:"+12% damage",c:45,f:p=>p.dmg*=1.12},
+{n:"Lucky Charm",d:"+5% Black Flash",c:50,f:p=>p.bf+=.05},
+{n:"Quick Boots",d:"+8% move speed",c:35,f:p=>p.spd*=1.08},
+{n:"Cursed Tool",d:"Shots pierce +1",c:60,f:p=>p.pierce++},
+{n:"Iron Amulet",d:"+25 max HP, heal 25",c:40,f:p=>{p.mhp+=25;p.hp=Math.min(p.mhp,p.hp+25)}},
+{n:"Spirit Ink",d:"+30 max CE",c:30,f:p=>{p.mce+=30;p.ce+=30}},
+{n:"Focus Band",d:"+10% fire rate",c:45,f:p=>p.rate*=1.1},
+{n:"Revival Charm",d:"Revive once at half HP",c:160,f:p=>p.rev++}];
+function shop(){state="shop";ov.style.display="flex";
+const items=[{n:"Medical Salve",d:"Heal 50% of max HP",c:30,f:p=>p.hp=Math.min(p.mhp,p.hp+p.mhp*.5)},...[...SHOP].sort(()=>Math.random()-.5).slice(0,3)];
+ov.innerHTML="<h2>Cursed Market</h2><p id='gd'></p><div class='cards'></div><button id='nx'><b>Next floor</b></button>";
+const box=ov.querySelector(".cards"),gd=document.getElementById("gd");
+const upd=()=>{gd.textContent="Shards: "+P.gold+" (earned by exorcising curses)"};upd();
+items.forEach(it=>{const c=Math.round(it.c*(1+room*(ext?.03:.05)));const b=document.createElement("button");b.innerHTML="<b>"+it.n+"</b><small>"+it.d+"<br>◆ "+c+"</small>";
+b.onclick=()=>{if(P.gold<c||b.disabled)return;P.gold-=c;it.f(P);b.disabled=true;b.style.opacity=.4;upd()};box.appendChild(b)});
+document.getElementById("nx").onclick=()=>startRoom()}
+let rb="boss4";
+function reset(x,lo){raid=x==="raid";ext=x===true||x==="end";ROOMS=x==="end"?Infinity:raid?4:ext?50:20;if(raid)BOSS={3:rb};else if(x==="end"){BOSS=new Proxy({},{get:(t,k)=>{const i=+k;return i>=4&&(i-4)%5===0?["boss","boss2","boss5","boss3","boss6"][((i-4)/5)%5]:undefined}})}else if(ext){BOSS={};for(let i=4;i<50;i+=5)BOSS[i]=["boss","boss2","boss5","boss3","boss6"][((i-4)/5)%5];BOSS[49]="boss3"}else BOSS={3:"boss",6:"boss2",9:"boss5",12:"boss3",15:"boss6",19:"boss3"};P={x:400,y:250,hp:100,mhp:100,ce:100,mce:100,spd:210,dmg:10,rate:3.5,shots:1,pierce:0,bf:.1,regen:12,taken:1,cd:0,dash:0,dcd:0,dcdMax:1.2,inv:0,burst:1,ls:0,bfm:2.5,bcost:50,brad:150,aura:0,bleed:0,dom:null,domT:0,dcdm:0,regenHP:0,dinv:.3,bfheal:0,exec:0,rev:0,ceKill:0,bossMul:1,adr:0,gold:0};
+room=0;took=[];if(raid&&lo)LOADS[lo](P);startRoom()}
+function startRoom(){E=[];B=[];EB=[];FT=[];RINGS=[];P.x=400;P.y=250;P.domT=0;P.hp=Math.min(P.mhp,P.hp+20+(BOSS[room-1]?30:0));
+if(BOSS[room]){E.push(mk(BOSS[room],400,60));FT.push({x:400,y:200,t:2,s:"SPECIAL GRADE APPROACHES",c:true})}
+else{const n=Math.min(ext?24:16,3+room*2);for(let i=0;i<n;i++){const t=Math.random();const k=kind();const s=Math.floor(Math.random()*4);
+const x=s<2?(s?W-20:20):Math.random()*W,y=s<2?Math.random()*H:(s===2?20:H-20);E.push(mk(k,x,y))}}
+state="play";ov.style.display="none"}
+function mk(k,x,y){const s=k.startsWith("boss")?1+room*(ext?.15:.12):1+room*(ext?.14:.22);const T={g:[22,75,12,"#b2455f"],s:[18,48,11,"#c27a2f"],b:[70,42,19,"#7a3fb0"],w:[12,125,9,"#e8e8ff"],x:[16,95,11,"#ff7a1a"],m:[45,40,14,"#3fa7a0"],a:[60,45,16,"#8a8fa0"],k:[25,55,11,"#4aa3ff"],h:[35,50,13,"#58d68d"],j:[40,60,15,"#c06bd8"],c:[40,50,15,"#d9534f"],y:[30,40,13,"#e2b93b"],q:[35,35,14,"#3fc1c9"],boss:[300,38,34,"#e0224a"],boss2:[360,34,32,"#2fc2a0"],boss3:[480,42,40,"#ffd23c"],boss4:[1800,55,38,"#e0405a"],boss5:[400,30,38,"#8bc34a"],boss6:[380,50,30,"#b04bff"],boss7:[1500,40,34,"#7fd6ff"]}[k];
+return{k,x,y,hp:T[0]*s,mhp:T[0]*s,spd:T[1],bs:T[1],r:T[2],col:T[3],t:Math.random()*2,kx:0,ky:0}}
+function hit(e,base){const crit=Math.random()<P.bf,a=base*(crit?P.bfm:1)*(P.domT>0&&P.dom.type==="void"?2:1)*(e.k==="a"&&!crit?.5:1)*(e.k.startsWith("boss")?P.bossMul:1);e.hp-=a*(e.sh>0&&!crit?.1:1);if(e.sh>0&&crit)e.sh=0;
+FT.push({x:e.x,y:e.y-e.r,t:.7,s:crit?"BLACK FLASH "+Math.round(a):""+Math.round(a),c:crit});
+if(crit){P.ce=Math.min(P.mce,P.ce+12);P.hp=Math.min(P.mhp,P.hp+P.bfheal)}if(P.exec&&!e.k.startsWith("boss")&&e.hp>0&&e.hp<e.mhp*P.exec)e.hp=0}
+function fire(){const dx=mouse.x-P.x,dy=mouse.y-P.y,a0=Math.atan2(dy,dx);
+for(let i=0;i<P.shots;i++){const a=a0+(i-(P.shots-1)/2)*.16;B.push({x:P.x,y:P.y,vx:Math.cos(a)*520,vy:Math.sin(a)*520,life:1,p:P.pierce,h:new Set()})}}
+function burst(){if(P.ce<P.bcost)return;P.ce-=P.bcost;RINGS.push({x:P.x,y:P.y,r:10,t:.35});
+for(const e of E){const d=Math.hypot(e.x-P.x,e.y-P.y);if(d<P.brad){hit(e,P.dmg*3.5*P.burst);const n=Math.max(d,1);e.kx=(e.x-P.x)/n*360;e.ky=(e.y-P.y)/n*360}}
+EB=EB.filter(b=>Math.hypot(b.x-P.x,b.y-P.y)>P.brad)}
+function hurt(n){if(P.inv>0)return;P.hp-=n*P.taken*(ext?1+room*.025:1);P.inv=.6;if(P.hp<=0){if(P.rev>0){P.rev--;P.hp=P.mhp*.5;P.inv=2;FT.push({x:P.x,y:P.y-20,t:1.2,s:"SECOND WIND",c:true})}else{state="over";showEnd(false)}}}
+function update(dt){
+let mx=(keys.d||keys.arrowright?1:0)-(keys.a||keys.arrowleft?1:0),my=(keys.s||keys.arrowdown?1:0)-(keys.w||keys.arrowup?1:0);
+const m=Math.hypot(mx,my)||1;
+if(P.dash>0){P.dash-=dt}else{P.x+=mx/m*P.spd*dt;P.y+=my/m*P.spd*dt}
+if(P.dash>0){P.x+=P.dvx*dt;P.y+=P.dvy*dt}
+P.x=Math.max(12,Math.min(W-12,P.x));P.y=Math.max(12,Math.min(H-12,P.y));
+P.cd-=dt;P.dcd-=dt;P.inv-=dt;P.dcdm-=dt;if(P.regenHP)P.hp=Math.min(P.mhp,P.hp+P.regenHP*dt);if(P.domT>0)domTick(dt);if(P.bleed)P.hp=Math.max(1,P.hp-P.bleed*dt);P.ce=Math.min(P.mce,P.ce+P.regen*dt);
+if(mouse.down&&P.cd<=0){fire();P.cd=1/(P.rate*(P.adr&&P.hp<P.mhp*.4?1.5:1))}
+for(const b of B){b.x+=b.vx*dt;b.y+=b.vy*dt;b.life-=dt}
+for(const b of EB){b.x+=b.vx*dt;b.y+=b.vy*dt;b.life-=dt;if(Math.hypot(b.x-P.x,b.y-P.y)<b.r+10){b.life=0;hurt(b.d)}}
+for(const e of E){const fz=P.domT>0&&P.dom.type==="void";e.spd=fz?0:e.bs;if(fz){e.t=0;e.u=0;e.kx=e.ky=0;e.ch=0}e.t+=dt;const dx=P.x-e.x,dy=P.y-e.y,d=Math.hypot(dx,dy)||1;
+e.x+=e.kx*dt;e.y+=e.ky*dt;e.kx*=.9;e.ky*=.9;if(P.aura&&d<80)e.hp-=P.aura*dt;
+if(e.k==="s"||e.k==="k"){const far=e.k==="k"?330:230;if(d>far){e.x+=dx/d*e.spd*dt;e.y+=dy/d*e.spd*dt}else if(d<far-70){e.x-=dx/d*e.spd*dt;e.y-=dy/d*e.spd*dt}
+if(e.t>(e.k==="k"?3:2)){e.t=0;const v=e.k==="k"?300:190;EB.push({x:e.x,y:e.y,vx:dx/d*v,vy:dy/d*v,life:4,r:e.k==="k"?4:5,d:e.k==="k"?15:9})}}
+else if(e.k==="h"){if(d>240){e.x+=dx/d*e.spd*dt;e.y+=dy/d*e.spd*dt}else if(d<170){e.x-=dx/d*e.spd*dt;e.y-=dy/d*e.spd*dt}if(e.t>2){e.t=0;for(const o of E)if(o!==e&&Math.hypot(o.x-e.x,o.y-e.y)<140)o.hp=Math.min(o.mhp,o.hp+o.mhp*.12);RINGS.push({x:e.x,y:e.y,r:5,t:.25})}}
+else if(e.k==="m"){if(d>260){e.x+=dx/d*e.spd*dt;e.y+=dy/d*e.spd*dt}else if(d<200){e.x-=dx/d*e.spd*dt;e.y-=dy/d*e.spd*dt}if(e.t>5){e.t=0;if(E.length<22)E.push(mk("g",e.x,e.y))}}
+else{if(e.ch>0){e.ch-=dt;e.x+=e.cx*dt;e.y+=e.cy*dt}else{e.x+=dx/d*e.spd*dt;e.y+=dy/d*e.spd*dt}
+if(e.k==="boss4")suk(e,dt,dx,dy,d);else if(e.k==="boss5")mother(e,dt,dx,dy,d);else if(e.k==="boss6")duel(e,dt,dx,dy,d);else if(e.k==="boss7")goj(e,dt,dx,dy,d);
+if(e.k==="c"){e.u=(e.u||0)+dt;if(e.u>3&&!(e.ch>0)){e.u=0;e.ch=.5;e.cx=dx/d*380;e.cy=dy/d*380}}
+if(e.k==="y"&&e.t>1.5){e.t=0;EB.push({x:e.x,y:e.y,vx:0,vy:0,life:7,r:8,d:12})}
+if(e.k==="q"&&e.t>2.5){e.t=0;const o=Math.random()*6.28;for(let i=0;i<4;i++){const a=o+i*1.5708;EB.push({x:e.x,y:e.y,vx:Math.cos(a)*170,vy:Math.sin(a)*170,life:4,r:5,d:9})}}
+if(e.k==="boss2"||e.k==="boss3"){e.u=(e.u||0)+dt;if(e.u>3&&!(e.ch>0)){e.u=0;e.ch=.6;e.cx=dx/d*460;e.cy=dy/d*460;if(E.length<5)E.push(mk("s",e.x,e.y))}}
+if((e.k==="boss"||e.k==="boss2"||e.k==="boss3")&&e.t>2.2){e.t=0;const n=({boss:12,boss2:8,boss3:16})[e.k]*(e.hp<e.mhp/2?1.5:1)|0,o=Math.random()*6;for(let i=0;i<n;i++){const a=o+i*6.283/n;EB.push({x:e.x,y:e.y,vx:Math.cos(a)*160,vy:Math.sin(a)*160,life:5,r:6,d:10})}
+if(E.length<6)E.push(mk("g",e.x,e.y))}}
+if(d<e.r+10){if(e.k==="x"){hurt(16);e.hp=0;RINGS.push({x:e.x,y:e.y,r:5,t:.25})}else hurt(e.k.startsWith("boss")?18:9)}
+for(const b of B){if(b.life>0&&!b.h.has(e)&&Math.hypot(b.x-e.x,b.y-e.y)<e.r+4){b.h.add(e);hit(e,P.dmg);if(b.p--<=0)b.life=0}}}
+for(const e of E)if(e.hp<=0)P.gold+=e.k.startsWith("boss")?40:4;
+for(const e of E.slice())if(e.hp<=0&&e.k==="j")E.push(mk("w",e.x-12,e.y),mk("w",e.x+12,e.y));
+{const n0=E.length;E=E.filter(e=>e.hp>0);P.hp=Math.min(P.mhp,P.hp+(n0-E.length)*P.ls);P.ce=Math.min(P.mce,P.ce+(n0-E.length)*P.ceKill)}B=B.filter(b=>b.life>0&&b.x>-20&&b.x<W+20&&b.y>-20&&b.y<H+20);EB=EB.filter(b=>b.life>0);
+FT.forEach(f=>{f.t-=dt;f.y-=30*dt});FT=FT.filter(f=>f.t>0);RINGS.forEach(r=>{r.t-=dt;r.r+=420*dt});RINGS=RINGS.filter(r=>r.t>0);
+if(!E.length&&state==="play"){room++;if(room>=ROOMS){state="win";showEnd(true)}else pick()}}
+function pick(){state="pick";const pool=[...UPS].sort(()=>Math.random()-.5);
+const ch=[pool.find(u=>!u.vow),pool.filter(u=>!u.vow)[1],pool.find(u=>u.vow)];
+if(raid&&room===3||Math.random()<.1+Math.min(.12,room*.004)+(BOSS[room-1]?.2:0))ch.push(RARE[Math.floor(Math.random()*RARE.length)]);
+ov.style.display="flex";ov.innerHTML="<h2>Room "+room+" exorcised</h2><p>Choose an upgrade. Binding vows trade a penalty for a big boost.</p><div class='cards'></div>";
+const box=ov.querySelector(".cards");
+ch.forEach(u=>{const b=document.createElement("button");if(u.vow)b.className="vow";if(u.rare){b.style.borderColor="#ffd23c";b.style.background="#3a2f0e"}b.innerHTML="<b>"+(u.rare?"★ ":"")+u.n+"</b><small>"+u.d+"</small>";
+b.onclick=()=>{u.f(P);took.push(u.n);shop()};box.appendChild(b)})}
+function showEnd(w){ov.style.display="flex";ov.innerHTML="<h2>"+(w?(raid?(rb==="boss7"?"The strongest falls":"The King of Curses falls"):"Special Grade exorcised"):"You were overwhelmed")+"</h2><p>"+(w?"You cleared all "+ROOMS+" rooms.":"You fell in room "+(room+1)+(ROOMS<1e9?" of "+ROOMS:"")+".")+" Upgrades taken: "+(took.join(", ")||"none")+".</p><button id='go'><b>Run it back</b></button>";
+document.getElementById("go").onclick=menu}
+function draw(){ctx.clearRect(0,0,W,H);
+ctx.strokeStyle="rgba(155,123,255,.07)";for(let x=0;x<W;x+=40){ctx.beginPath();ctx.moveTo(x,0);ctx.lineTo(x,H);ctx.stroke()}for(let y=0;y<H;y+=40){ctx.beginPath();ctx.moveTo(0,y);ctx.lineTo(W,y);ctx.stroke()}
+for(const r of RINGS){ctx.strokeStyle="rgba(155,123,255,"+r.t*2.5+")";ctx.lineWidth=4;ctx.beginPath();ctx.arc(r.x,r.y,r.r,0,7);ctx.stroke()}
+for(const e of E){ctx.fillStyle=e.col;ctx.beginPath();ctx.arc(e.x,e.y,e.r,0,7);ctx.fill();
+if(e.k==="boss4"){ctx.strokeStyle="#ffb3c0";ctx.lineWidth=2;ctx.stroke();ctx.fillStyle="#ffb3c0";for(let i=0;i<4;i++){ctx.beginPath();ctx.arc(e.x+Math.cos(i*1.57+e.t)*e.r,e.y+Math.sin(i*1.57+e.t)*e.r,6,0,7);ctx.fill()}ctx.font="bold 13px system-ui";ctx.textAlign="center";ctx.fillText("SUKUNA",e.x,e.y-e.r-14)}
+if(e.k==="boss7"){ctx.strokeStyle=e.sh>0?"#9fe8ff":"#6dd5ff";ctx.lineWidth=e.sh>0?5:2;ctx.beginPath();ctx.arc(e.x,e.y,e.r+(e.sh>0?8:0),0,7);ctx.stroke();ctx.fillStyle="#e8f8ff";ctx.font="bold 13px system-ui";ctx.textAlign="center";ctx.fillText("GOJO"+(e.sh>0?" · INFINITY":""),e.x,e.y-e.r-14)}
+ctx.fillStyle="#000";ctx.fillRect(e.x-e.r,e.y-e.r-8,e.r*2,4);ctx.fillStyle="#ff5a7a";ctx.fillRect(e.x-e.r,e.y-e.r-8,e.r*2*Math.max(0,e.hp/e.mhp),4)}
+ctx.fillStyle="#ff9a3c";for(const b of EB){ctx.beginPath();ctx.arc(b.x,b.y,b.r,0,7);ctx.fill()}
+ctx.fillStyle="#8fd2ff";for(const b of B){ctx.beginPath();ctx.arc(b.x,b.y,4,0,7);ctx.fill()}
+if(P){if(P.aura){ctx.strokeStyle="rgba(155,123,255,.35)";ctx.lineWidth=2;ctx.beginPath();ctx.arc(P.x,P.y,80,0,7);ctx.stroke()}ctx.globalAlpha=P.inv>0&&Math.floor(P.inv*20)%2?.4:1;ctx.fillStyle="#e8e4ff";ctx.beginPath();ctx.arc(P.x,P.y,10,0,7);ctx.fill();
+ctx.strokeStyle="#7a5cff";ctx.lineWidth=2;ctx.stroke();ctx.globalAlpha=1;
+ctx.strokeStyle="rgba(143,210,255,.5)";ctx.beginPath();const a=Math.atan2(mouse.y-P.y,mouse.x-P.x);ctx.moveTo(P.x+Math.cos(a)*14,P.y+Math.sin(a)*14);ctx.lineTo(P.x+Math.cos(a)*26,P.y+Math.sin(a)*26);ctx.stroke()}
+ctx.font="bold 14px system-ui";ctx.textAlign="center";
+for(const f of FT){ctx.globalAlpha=Math.min(1,f.t*2);ctx.fillStyle=f.c?"#ffd23c":"#fff";ctx.fillText(f.s,f.x,f.y)}ctx.globalAlpha=1;
+if(P&&P.domT>0){ctx.globalAlpha=.18;ctx.fillStyle=P.dom.col;ctx.fillRect(0,0,W,H);ctx.globalAlpha=1}
+if(P){ctx.textAlign="left";ctx.font="12px system-ui";
+ctx.fillStyle="#000a";ctx.fillRect(10,10,160,30);
+ctx.fillStyle="#d8324f";ctx.fillRect(14,14,152*Math.max(0,P.hp/P.mhp),10);ctx.fillStyle="#6d9bff";ctx.fillRect(14,27,152*(P.ce/P.mce),8);
+ctx.fillStyle="#fff";ctx.fillText("Room "+Math.min(room+1,ROOMS)+(ROOMS<1e9?"/"+ROOMS:"")+"  BF "+Math.round(P.bf*100)+"%",180,26);ctx.fillText("◆ "+P.gold,700,20);if(P.dom)ctx.fillText("Q: "+P.dom.n+(P.dcdm>0?" ("+Math.ceil(P.dcdm)+"s)":P.ce<60?" (need 60 CE)":" READY"),180,54);
+if(P.dcd>0){ctx.fillStyle="#fff8";ctx.fillText("dash "+P.dcd.toFixed(1),180,40)}}}
+function loop(t){const dt=Math.min(.05,(t-last)/1000||0);last=t;if(state==="play")update(dt);draw();requestAnimationFrame(loop)}
+function pos(ev){const r=cv.getBoundingClientRect();const p=ev.touches?ev.touches[0]:ev;mouse.x=(p.clientX-r.left)*W/r.width;mouse.y=(p.clientY-r.top)*H/r.height}
+cv.addEventListener("mousemove",pos);cv.addEventListener("mousedown",e=>{pos(e);mouse.down=true});addEventListener("mouseup",()=>mouse.down=false);
+cv.addEventListener("touchstart",e=>{pos(e);mouse.down=true;e.preventDefault()},{passive:false});cv.addEventListener("touchmove",e=>{pos(e);e.preventDefault()},{passive:false});cv.addEventListener("touchend",()=>mouse.down=false);
+addEventListener("keydown",e=>{const k=e.key.toLowerCase();keys[k]=true;if(k===" "){e.preventDefault();if(state==="play"&&P.dcd<=0){const mx=(keys.d?1:0)-(keys.a?1:0),my=(keys.s?1:0)-(keys.w?1:0);const m=Math.hypot(mx,my);const a=m?[mx/m,my/m]:[Math.cos(Math.atan2(mouse.y-P.y,mouse.x-P.x)),Math.sin(Math.atan2(mouse.y-P.y,mouse.x-P.x))];P.dvx=a[0]*620;P.dvy=a[1]*620;P.dash=.18;P.inv=P.dinv;P.dcd=P.dcdMax}}
+if(k==="e"&&state==="play")burst();if(k==="q"&&state==="play")domain()});
+addEventListener("keyup",e=>keys[e.key.toLowerCase()]=false);
+ov.innerHTML="<h2>Cursed Run</h2><p>Exorcise ten rooms of curses, with special-grade bosses waiting in rooms 4, 7 and 10. Pick upgrades between rooms, and gamble on binding vows: big power for a real cost. Land Black Flashes to refund cursed energy for your burst.</p><button id='go'><b>Begin run</b></button>";
+menu();requestAnimationFrame(loop);
+</script></body></html>
